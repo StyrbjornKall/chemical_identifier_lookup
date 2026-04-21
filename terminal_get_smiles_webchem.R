@@ -11,6 +11,8 @@ option_list = list(
               help="dataset file name", metavar="character"),
   make_option(c("-o", "--out"), type="character", default="tmp_out.txt", 
               help="output file name [default= %default]", metavar="character"),
+  make_option(c("--out_lookup"), type="character", default="tmp_out_lookup.csv",
+              help="output lookup file name [default= %default]", metavar="character"),
   make_option(c("--debug"), type="logical", default=FALSE,
               help="debug with prints and 10 rows [default= %default]", metavar="logical")
 ) 
@@ -26,7 +28,7 @@ if (is.null(opt$file)){
 # SCRIPT STARTS HERE ############################################
 
 # -------------------------
-# CAS to SMILES
+# cas to SMILES
 # -------------------------
 start_time <- Sys.time()
 
@@ -59,10 +61,10 @@ if (grepl("\\.zip$", opt$file)) {
 
 if (opt$debug){
   df <- head(df, 10)
-  print(df[, c("CAS","CID","SMILES_PC")])
+  print(df[, c("cas","CID","SMILES_PC")])
 }
 
-# Function to map CAS to CID
+# Function to map cas to CID
 map_cas_to_smiles <- function(cas) {
   tryCatch({
     smiles <- cir_query(identifier=cas, representation="smiles", match="first")[2]
@@ -72,29 +74,29 @@ map_cas_to_smiles <- function(cas) {
   })
 }
 
-# Step 1: Filter out rows where CAS is NA or "-"
+# Step 1: Filter out rows where cas is NA or "-"
 filtered_df <- df %>%
-  filter(!is.na(CAS) & CAS != "-" & is.na(SMILES_PC))
+  filter(!is.na(cas) & cas != "-" & is.na(SMILES_PC))
 
-# Step 2: Get unique CAS numbers
-unique_cas <- unique(filtered_df$CAS)
+# Step 2: Get unique cas numbers
+unique_cas <- unique(filtered_df$cas)
 
-# Step 3: Apply the function to unique CAS numbers
-# Use sapply to apply the function to each unique CAS number
+# Step 3: Apply the function to unique cas numbers
+# Use sapply to apply the function to each unique cas number
 print(paste("Fetching", length(unique_cas), "SMILES..."))
 smiles_mapping <- pbsapply(unique_cas, map_cas_to_smiles, USE.NAMES = TRUE)
 
 # Convert the result to a data frame for easier joining
-smiles_df <- data.frame(CAS = unique_cas, SMILES_CIR = unlist(smiles_mapping), row.names=NULL, stringsAsFactors = FALSE)
+smiles_df <- data.frame(cas = unique_cas, SMILES_CIR = unlist(smiles_mapping), row.names=NULL, stringsAsFactors = FALSE)
 
 # Step 4: Merge the SMILES back into the original dataframe
 df <- df %>%
-  left_join(smiles_df, by = "CAS")
+  left_join(smiles_df, by = "cas")
 
 # Step 6: Output the final dataframe
 # Print the first few rows of the final dataframe
 if (opt$debug){
-  print(head(df[, c("CAS", "CID", "SMILES_PC", "SMILES_CIR")]))
+  print(head(df[, c("cas", "CID", "SMILES_PC", "SMILES_CIR")]))
 }
 
 # Optionally save the final dataframe to a new CSV file
@@ -114,6 +116,14 @@ if (grepl("\\.zip$", opt$out)) {
   # Write as usual if not zipping
   write.csv(df, opt$out, row.names = FALSE)
 }
+
+print(paste("Output saved to", opt$out))
+
+# Save the final lookup table of cas and SMILES to a separate CSV file for reference
+lookup_table <- df %>% select(cas, SMILES_CIR) %>%
+  distinct()
+write.csv(lookup_table, opt$out_lookup, row.names = FALSE)
+print(paste("Lookup table saved to", opt$out_lookup))
 
 execution_time <- Sys.time() - start_time
 print(paste("Execution time:", execution_time))
