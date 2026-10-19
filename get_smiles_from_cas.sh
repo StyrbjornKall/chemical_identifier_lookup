@@ -3,7 +3,7 @@
 source .env
 
 # Get CIDs and SMILES from Pubchem
-uv run $HOME/src/CAS_to_SMILES/get_smiles.py \
+uv run $HOME/src/cas_to_smiles/get_smiles.py \
     --file=$OUTPUT_CAS_LIST_STEP2 \
     --out=$OUTPUT_CAS_SMILES_MAPPING_STEP2 \
     --database_out=$DATABASE \

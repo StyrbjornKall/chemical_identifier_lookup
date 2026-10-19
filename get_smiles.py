@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 import duckdb
 import pandas as pd
 import polars as pl
@@ -10,10 +11,21 @@ from loguru import logger
 # Allow importing from the parent src/ directory
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from setup_logger import setup_logger
-from cheminformant_api import identifiers_to_smiles_cheminformant
-from cactus_api import fetch_smiles_from_cas_cactus_parallel
-from cirpy_api import identifiers_to_smiles_cirpy
+from utils.setup_logger import setup_logger
+from chem_utils.cas_to_smiles.cheminformant_api import (
+    identifiers_to_smiles_cheminformant,
+)
+from chem_utils.cas_to_smiles.cactus_api import fetch_smiles_from_cas_cactus_parallel
+from chem_utils.cas_to_smiles.cirpy_api import identifiers_to_smiles_cirpy
+from chem_utils.cas_to_smiles.cas_registry_service_api import (
+    CasRegistryCache,
+    fetch_smiles_from_cas_cas_registry_parallel,
+)
+
+# Persistent databases and caches shipped with the package (not tracked in git)
+DB_DIR = Path(__file__).resolve().parent / "databases_and_cache"
+DEFAULT_SMILES_CACHE = DB_DIR / "cas_smiles_cache.csv"
+DEFAULT_CAS_REGISTRY_CACHE = DB_DIR / "cas_registry_cache.jsonl"
 
 
 def parse_args():
@@ -39,7 +51,7 @@ def parse_args():
         help="Output file name (default: tmp_out.txt)",
     )
     parser.add_argument(
-        "--database_out", required=True, help="Output file path for duckdb database"
+        "--database_out", required=False, help="Output file path for duckdb database"
     )
     parser.add_argument(
         "--cas_cid_file",
@@ -67,6 +79,24 @@ def parse_args():
         help="Query PubChem API for missing SMILES",
     )
     parser.add_argument(
+        "--query-cas-registry-api",
+        action="store_true",
+        help="Query the CAS Common Chemistry API for missing SMILES "
+        "(takes precedence over Cactus/cirpy; requires CAS_REGISTRY_SERVICE_API_KEY)",
+    )
+    parser.add_argument(
+        "--cas-registry-cache",
+        default=str(DEFAULT_CAS_REGISTRY_CACHE),
+        help="JSONL file caching the full CAS Registry response for every request "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--smiles-cache",
+        default=str(DEFAULT_SMILES_CACHE),
+        help="Persistent CSV cache of resolved SMILES (cas, SMILES, CID, source, status_code), "
+        "read with --use-cached and updated on every run (default: %(default)s)",
+    )
+    parser.add_argument(
         "--query-cactus-api",
         action="store_true",
         help="Query Cactus API for missing SMILES",
@@ -77,7 +107,7 @@ def parse_args():
     parser.add_argument(
         "--use-cached",
         action="store_true",
-        help="Use cached results if available",
+        help="Reuse previously resolved SMILES from --smiles-cache",
     )
     parser.add_argument(
         "--debug",
@@ -132,6 +162,7 @@ def main():
         not (args.cas_cid_file and args.cid_smiles_file)
         and not (args.candl_smiles_file and args.reach_smiles_file)
         and not args.query_pubchem_api
+        and not args.query_cas_registry_api
         and not args.query_cactus_api
     ):
         raise ValueError(
@@ -150,12 +181,12 @@ def main():
     if args.debug:
         logger.debug(df.head())
 
-    # Optional: try to load cache of previously fetched SMILES to avoid redundant API calls, reads out file with columns: cas, SMILES, CID, source, status_code
+    # Optional: try to load cache of previously fetched SMILES to avoid redundant API calls, reads cache file with columns: cas, SMILES, CID, source, status_code
     old_cache_df = None
-    if args.use_cached and args.out and os.path.exists(args.out):
-        logger.info(f"Cache file {args.out} found. Loading...")
+    if args.use_cached and os.path.exists(args.smiles_cache):
+        logger.info(f"Cache file {args.smiles_cache} found. Loading...")
         cache = pl.read_csv(
-            args.out,
+            args.smiles_cache,
             separator=",",
             has_header=True,
             schema={
@@ -376,6 +407,33 @@ def main():
         df["CID"] = df["CID"].fillna(df["cas"].map(lookup_pm["CID"]))
         df["source"] = df["source"].fillna(df["cas"].map(lookup_pm["source"]))
 
+    # Step 8b: Use CAS Common Chemistry API (takes precedence over Cactus/cirpy)
+    if args.query_cas_registry_api:
+        unique_cas = df[df.cas.notna() & df.SMILES.isna()]["cas"].unique()
+        logger.info(
+            f"Fetching {len(unique_cas)} SMILES from CAS Registry API "
+            f"({df.cas.nunique()} unique CAS in total)..."
+        )
+        cache_path = args.cas_registry_cache
+        os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
+        cr_cache = CasRegistryCache(cache_path)
+        logger.info(f"CAS Registry cache {cache_path}: {len(cr_cache)} entries.")
+        smiles_mapping_cr = pd.DataFrame(
+            fetch_smiles_from_cas_cas_registry_parallel(
+                unique_cas, debug=args.debug, cache=cr_cache
+            ),
+            columns=["cas", "SMILES", "status_code"],
+        )
+        smiles_mapping_cr.loc[smiles_mapping_cr["SMILES"].notna(), "source"] = (
+            "CAS Registry API"
+        )
+        logger.success(
+            f"Found SMILES for {smiles_mapping_cr.SMILES.dropna().nunique()} CAS numbers using CAS Registry API."
+        )
+        lookup_cr = smiles_mapping_cr.set_index("cas")
+        df["SMILES"] = df["SMILES"].fillna(df["cas"].map(lookup_cr["SMILES"]))
+        df["source"] = df["source"].fillna(df["cas"].map(lookup_cr["source"]))
+
     # Step 9: Use Cactus API to fetch SMILES for any remaining CAS numbers without SMILES
     if args.query_cactus_api:
         unique_cas = df[df.cas.notna() & df.SMILES.isna()]["cas"].unique()
@@ -445,20 +503,27 @@ def main():
         df["SMILES"] = df["SMILES"].astype("string")
         df["CID"] = pd.to_numeric(df["CID"], errors="coerce").astype("Int64")
         df["source"] = df["source"].astype("string")
+        df["status_code"] = pd.to_numeric(df["status_code"], errors="coerce").astype(
+            "Int64"
+        )
 
         df.to_csv(args.out, index=False)
+        logger.success(f"Final output with all SMILES sources saved to {args.out}.")
+        os.makedirs(os.path.dirname(os.path.abspath(args.smiles_cache)), exist_ok=True)
+        df.to_csv(args.smiles_cache, index=False)
         logger.success(
-            f"Final output with all SMILES sources saved to {args.out}. This can be used as a cache for future runs to avoid redundant API calls."
+            f"SMILES cache updated at {args.smiles_cache} ({len(df)} entries) to avoid redundant lookups in future runs."
         )
 
-        # Save to duckdb database as "cas_to_smiles"
-        con = duckdb.connect(args.database_out)
-        con.execute("CREATE OR REPLACE TABLE cas_to_smiles AS SELECT * FROM df")
-        con.close()
+        if args.database_out:
+            # Save to duckdb database as "cas_to_smiles"
+            con = duckdb.connect(args.database_out)
+            con.execute("CREATE OR REPLACE TABLE cas_to_smiles AS SELECT * FROM df")
+            con.close()
 
-        logger.success(
-            "Saved cas lookup results to duckdb database under table name 'cas_to_smiles'."
-        )
+            logger.success(
+                "Saved cas lookup results to duckdb database under table name 'cas_to_smiles'."
+            )
 
 
 if __name__ == "__main__":

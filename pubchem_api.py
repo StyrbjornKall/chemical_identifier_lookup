@@ -7,7 +7,7 @@ import time
 import random
 import pubchempy as pcp
 from loguru import logger
-from setup_logger import setup_logger
+from utils.setup_logger import setup_logger
 
 # Create a session for better performance
 session = requests.Session()

@@ -15,3 +15,7 @@ wheels/
 .cache
 data/*db
 *logs*
+
+# Large databases and persistent caches (see databases_and_cache/README.md)
+databases_and_cache/*
+!databases_and_cache/README.md
