@@ -1,0 +1,93 @@
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+from chem_utils.cas_to_smiles import resolver
+from chem_utils.cas_to_smiles.build_db.build_webchem_db import build, date_from_filename
+from chem_utils.cas_to_smiles.get_smiles import read_cas
+from chem_utils.cas_to_smiles.src.api_cache import ApiCache, cached_lookup
+
+
+def make_db(tmp_path: Path) -> Path:
+    (tmp_path / "pubchem").mkdir()
+    (tmp_path / "webchem").mkdir()
+    pl.DataFrame(
+        {"cas": ["50-00-0", "64-17-5"], "cid": [712, 702], "smiles": ["C=O", "CCO"], "inchikey": ["IK1", "IK2"], "n_cids_for_cas": [1, 1]}
+    ).write_parquet(tmp_path / "pubchem" / "pubchem_cas_smiles.parquet")
+    pl.DataFrame(
+        {"CAS": ["64-17-5", "71-43-2"], "SMILES": ["OCC", "c1ccccc1"], "data_source": "webchem", "date_of_retrieval": "2024-05-27"}
+    ).write_csv(tmp_path / "webchem" / "webchem_cas_smiles.csv")
+    return tmp_path
+
+
+def test_cascade_priority_and_unresolved(tmp_path):
+    out = resolver.resolve(pl.Series(["64-17-5", "71-43-2", "50-00-0", "0-00-0"]), make_db(tmp_path))
+    rows = {r["cas"]: r for r in out.iter_rows(named=True)}
+    assert rows["64-17-5"]["SMILES"] == "CCO" and rows["64-17-5"]["source"] == "PubChem local"  # PubChem wins over webchem
+    assert rows["71-43-2"]["source"] == "Webchem local" and rows["71-43-2"]["CID"] is None
+    assert rows["50-00-0"]["InChIKey"] == "IK1"
+    assert rows["0-00-0"]["SMILES"] is None and rows["0-00-0"]["source"] is None
+    assert out.columns == ["cas", "SMILES", "CID", "InChIKey", "source"]
+
+
+def test_read_cas_splits_multi_cas_cells(tmp_path):
+    f = tmp_path / "cas.csv"
+    f.write_text("50-00-0; 64-17-5\n71-43-2\n\n")
+    assert read_cas(str(f)).to_list() == ["50-00-0", "64-17-5", "71-43-2"]
+
+
+def test_api_cache_roundtrip_and_negative_refresh(tmp_path):
+    path = tmp_path / "c.jsonl"
+    cache = ApiCache(path, endpoint="x")
+    cache.put("50-00-0", 200, {"a": 1}, smiles="C=O")
+    cache.put("0-00-0", 404, None)
+    reloaded = ApiCache(path, endpoint="x")
+    assert reloaded.get("50-00-0")["smiles"] == "C=O"
+    assert "last_query_attempt" in reloaded.get("0-00-0")
+    assert reloaded.get("0-00-0", refresh_failed_after_days=1) is not None  # fresh negative stays cached
+    old = reloaded._entries["0-00-0"]
+    old["last_query_attempt"] = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
+    assert reloaded.get("0-00-0", refresh_failed_after_days=1) is None  # stale negative is re-queried
+    assert reloaded.get("50-00-0", refresh_failed_after_days=1) is not None  # hits never expire
+
+
+def test_cached_lookup_only_fetches_misses_and_skips_transient_errors(tmp_path):
+    cache = ApiCache(tmp_path / "c.jsonl", endpoint="x")
+    cache.put("50-00-0", 200, None, smiles="C=O")
+    calls = []
+
+    def fetch(cas):
+        calls.append(cas)
+        return {"64-17-5": (200, "CCO", {"smiles": "CCO"}), "0-00-0": (404, None, {}), "1-1-1": (503, None, {})}[cas]
+
+    df = cached_lookup(["50-00-0", "64-17-5", "0-00-0", "1-1-1"], cache, fetch)
+    assert sorted(calls) == ["0-00-0", "1-1-1", "64-17-5"]
+    assert df.filter(pl.col("SMILES").is_not_null())["cas"].sort().to_list() == ["50-00-0", "64-17-5"]
+    assert cache.get("1-1-1") is None and cache.get("0-00-0") is not None
+    calls.clear()
+    cached_lookup(["50-00-0", "64-17-5", "0-00-0"], cache, fetch)
+    assert calls == []
+
+
+def test_webchem_filename_date_and_merge(tmp_path):
+    assert date_from_filename(Path("All_C&L_20240527_CAS_With_SMILES_from_webchem.txt")) == "2024-05-27"
+    cl = tmp_path / "All_C&L_20240527_x.txt"
+    cl.write_text('"CAS"\t"SMILES_WC"\r\n"1"\t"50-00-0"\t"C=O"\r\n"2"\t"1-1-1"\tNA\r\n')
+    reach = tmp_path / "All_REACH_20240522_y.txt"
+    reach.write_text('"SMILES_WC"\t"CAS"\n"C=O"\t"50-00-0"\n"CCO"\t"64-17-5"\n')
+    df = build([cl, reach])
+    assert df.columns == ["CAS", "SMILES", "data_source", "date_of_retrieval"]
+    assert df["CAS"].to_list() == ["50-00-0", "64-17-5"]
+    assert df.filter(pl.col("CAS") == "50-00-0")["date_of_retrieval"].item() == "2024-05-27"
+    reach.write_text('"SMILES_WC"\t"CAS"\n"OTHER"\t"50-00-0"\n')
+    with pytest.raises(ValueError):
+        build([cl, reach])
+
+
+def test_no_pandas_in_subrepo():
+    root = Path(__file__).resolve().parents[1]
+    offenders = [str(p) for p in root.rglob("*.py") if "pandas" in p.read_text() and p.name != Path(__file__).name]
+    assert not offenders
