@@ -12,8 +12,13 @@ pubchem/pubchem_cas_smiles.parquet (cas, cid, smiles, inchikey, n_cids_for_cas) 
 pubchem_cas_smiles.meta.json recording exact URLs, FTP timestamps, md5s and retrieval dates.
 A CAS that maps to several CIDs resolves to the lowest CID (n_cids_for_cas keeps the ambiguity).
 
+--tables compounds (for CID and InChIKey lookups) covers every compound, with or without a CAS.
+It needs only CID-SMILES and CID-InChI-Key and writes pubchem/pubchem_compounds.parquet (cid,
+smiles, inchikey; sorted by cid), pubchem/pubchem_inchikey.parquet (inchikey, cid; sorted by
+inchikey) and pubchem_compounds.meta.json.
+
 Usage:
-    uv run python -m chemical_identifier_lookup.build_db.download_pubchem [--keep-raw]
+    uv run python -m chemical_identifier_lookup.build_db.download_pubchem [--tables cas compounds] [--keep-raw]
 """
 
 import argparse
@@ -31,6 +36,10 @@ BASE_URL = "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/"
 FILES = ["CID-Synonym-filtered.gz", "CID-SMILES.gz", "CID-InChI-Key.gz"]
 CAS_REGEX = r"^[0-9]{2,7}-[0-9]{2}-[0-9]$"
 OUT_NAME = "pubchem_cas_smiles.parquet"
+COMPOUNDS_NAME = "pubchem_compounds.parquet"
+INCHIKEY_NAME = "pubchem_inchikey.parquet"
+TABLE_FILES = {"cas": FILES, "compounds": FILES[1:]}
+TSV = "delim='\\t', header=false, quote='', escape='', compression='gzip'"
 CHUNK = 1 << 24
 
 
@@ -81,11 +90,10 @@ def build(raw_dir: Path, out: Path) -> dict:
     con = duckdb.connect()
     con.execute(f"SET temp_directory='{out.parent}/duckdb_tmp'")
     gz = lambda n: f"'{raw_dir / n}'"
-    tsv = "delim='\t', header=false, quote='', escape='', compression='gzip'"
     con.execute(f"""
         CREATE TEMP TABLE cas_cid AS
         SELECT cid, trim(name) AS cas FROM (
-            SELECT DISTINCT cid, name FROM read_csv({gz(FILES[0])}, {tsv},
+            SELECT DISTINCT cid, name FROM read_csv({gz(FILES[0])}, {TSV},
                 columns={{'cid': 'BIGINT', 'name': 'VARCHAR'}})
             WHERE regexp_matches(trim(name), '{CAS_REGEX}')
         )""")
@@ -94,12 +102,12 @@ def build(raw_dir: Path, out: Path) -> dict:
         SELECT cas, min(cid) AS cid, count(DISTINCT cid) AS n_cids_for_cas FROM cas_cid GROUP BY cas""")
     con.execute(f"""
         CREATE TEMP TABLE smiles AS
-        SELECT cid, smiles FROM read_csv({gz(FILES[1])}, {tsv},
+        SELECT cid, smiles FROM read_csv({gz(FILES[1])}, {TSV},
             columns={{'cid': 'BIGINT', 'smiles': 'VARCHAR'}})
         WHERE cid IN (SELECT cid FROM best)""")
     con.execute(f"""
         CREATE TEMP TABLE inchikey AS
-        SELECT cid, inchikey FROM read_csv({gz(FILES[2])}, {tsv},
+        SELECT cid, inchikey FROM read_csv({gz(FILES[2])}, {TSV},
             columns={{'cid': 'BIGINT', 'inchi': 'VARCHAR', 'inchikey': 'VARCHAR'}})
         WHERE cid IN (SELECT cid FROM best)""")
     con.execute(f"""
@@ -120,39 +128,84 @@ def build(raw_dir: Path, out: Path) -> dict:
     }
 
 
+def build_compounds(raw_dir: Path, out: Path, inchikey_out: Path) -> dict:
+    """All compounds sorted by CID, and an InChIKey -> CID table sorted by InChIKey."""
+    con = duckdb.connect()
+    con.execute(f"SET temp_directory='{out.parent}/duckdb_tmp'")
+    gz = lambda n: f"'{raw_dir / n}'"
+    # write to temporary files so a failed build never leaves a truncated table behind
+    tmp, inchikey_tmp = out.with_suffix(".tmp"), inchikey_out.with_suffix(".tmp")
+    con.execute(f"""
+        COPY (
+            SELECT cid, s.smiles, k.inchikey
+            FROM read_csv({gz(FILES[1])}, {TSV}, columns={{'cid': 'BIGINT', 'smiles': 'VARCHAR'}}) s
+            LEFT JOIN (
+                SELECT cid, inchikey FROM read_csv({gz(FILES[2])}, {TSV},
+                    columns={{'cid': 'BIGINT', 'inchi': 'VARCHAR', 'inchikey': 'VARCHAR'}})
+            ) k USING (cid)
+            ORDER BY cid
+        ) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)""")
+    con.execute(f"""
+        COPY (SELECT inchikey, cid FROM read_parquet('{tmp}') WHERE inchikey IS NOT NULL ORDER BY inchikey, cid)
+        TO '{inchikey_tmp}' (FORMAT parquet, COMPRESSION zstd)""")
+    stats = con.execute(f"SELECT count(*), count(smiles), count(inchikey) FROM read_parquet('{tmp}')").fetchone()
+    con.close()
+    tmp.replace(out)
+    inchikey_tmp.replace(inchikey_out)
+    return {
+        "n_compounds": stats[0],
+        "n_compounds_with_smiles": stats[1],
+        "n_compounds_with_inchikey": stats[2],
+        "duckdb_version": duckdb.__version__,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--db-dir", type=Path, default=default_db_dir() / "pubchem", help="the pubchem folder (default: %(default)s)")
+    p.add_argument("--tables", nargs="+", choices=list(TABLE_FILES), default=["cas"], help="cas: for CAS lookups; compounds: for CID and InChIKey lookups (default: cas)")
     p.add_argument("--keep-raw", action="store_true", help="keep the downloaded .gz files after building")
     p.add_argument("--skip-download", action="store_true", help="rebuild from existing raw files")
     args = p.parse_args()
 
     raw_dir = args.db_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    out = args.db_dir / OUT_NAME
+    outputs = {"cas": args.db_dir / OUT_NAME, "compounds": args.db_dir / COMPOUNDS_NAME}
+    tables = list(dict.fromkeys(args.tables))
+    needed = [f for f in FILES if any(f in TABLE_FILES[t] for t in tables)]
 
     if args.skip_download:
-        entries = read_meta(out)["source_files"]
+        known = {e["file"]: e for out in outputs.values() for e in read_meta(out).get("source_files", [])}
+        entries = {name: known[name] for name in needed}
     else:
-        entries = []
-        for name in FILES:
-            entries.append(download(name, raw_dir))
-            update_meta(out, source_files=entries)
-    stats = build(raw_dir, out)
-    logger.success(f"Built {out}: {stats}")
-    update_meta(
-        out,
-        description="PubChem CAS -> CID/SMILES/InChIKey (CAS mined from CID-Synonym-filtered)",
-        source_files=entries,
-        cas_regex=CAS_REGEX,
-        cid_tie_break="lowest CID",
-        built_at=utc_now(),
-        build_script="build_db/download_pubchem.py",
-        git_commit=git_commit(),
-        **stats,
-    )
+        entries = {name: download(name, raw_dir) for name in needed}
+
+    for table in tables:
+        out = outputs[table]
+        sources = [entries[name] for name in TABLE_FILES[table]]
+        update_meta(out, source_files=sources)
+        if table == "cas":
+            stats = build(raw_dir, out)
+            extra = {
+                "description": "PubChem CAS -> CID/SMILES/InChIKey (CAS mined from CID-Synonym-filtered)",
+                "cas_regex": CAS_REGEX,
+                "cid_tie_break": "lowest CID",
+            }
+        else:
+            stats = build_compounds(raw_dir, out, args.db_dir / INCHIKEY_NAME)
+            extra = {"description": f"All PubChem compounds: CID -> SMILES/InChIKey, plus {INCHIKEY_NAME}"}
+        logger.success(f"Built {out}: {stats}")
+        update_meta(
+            out,
+            **extra,
+            built_at=utc_now(),
+            build_script="build_db/download_pubchem.py",
+            git_commit=git_commit(),
+            **stats,
+        )
+
     if not args.keep_raw:
-        for name in FILES:
+        for name in needed:
             (raw_dir / name).unlink(missing_ok=True)
         logger.info("Deleted raw files (use --keep-raw to keep them)")
 

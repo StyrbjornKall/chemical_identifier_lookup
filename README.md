@@ -1,4 +1,4 @@
-# Map CAS to SMILES
+# Map CAS, PubChem CID and InChIKey to SMILES
 
 ## Install
 
@@ -14,6 +14,25 @@ df = resolve(pl.Series(["50-00-0"]), "/path/to/databases_and_cache")
 ```
 
 The databases are not part of the package. Point to them with the `db_dir` argument (`--db-dir` on the command line) or `CAS_SMILES_STORAGE` (environment or `.env`), in that order of priority. Without either, only a source checkout finds `databases_and_cache/`. The PubChem table is required; the webchem table is optional and skipped with a warning when missing.
+
+## Look up by PubChem CID or InChIKey
+
+```python
+resolve(pl.Series(["2244"]), db_dir, identifier="cid")
+resolve(pl.Series(["BSYNRYMUTXBXSQ-UHFFFAOYSA-N"]), db_dir, identifier="inchikey")
+```
+
+```bash
+uv run python -m chemical_identifier_lookup.get_smiles --identifier cid --file cids.csv --out out.csv
+```
+
+`identifier` is `"cas"` (default), `"cid"` or `"inchikey"`. CID and InChIKey lookups use only the local PubChem tables (no webchem, no APIs) and cover every PubChem compound. Build those tables first:
+
+```bash
+uv run python -m chemical_identifier_lookup.build_db.download_pubchem --tables compounds
+```
+
+The output is `query, cas, SMILES, CID, InChIKey, source`, where `query` is your input. `cas` is filled when the CAS table knows one for that CID; with several, the numerically lowest is given. An InChIKey shared by several CIDs resolves to the lowest. Malformed or unknown values give an empty row and never stop a run.
 
 ## Command line
 
