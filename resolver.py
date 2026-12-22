@@ -10,7 +10,8 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
-from chem_utils.cas_to_smiles.src import cas_registry, cirpy_api, pubchem_local, pubchem_rest, webchem_local
+from .src.db_dir import default_db_dir
+from .src import cas_registry, cirpy_api, pubchem_local, pubchem_rest, webchem_local
 
 API_SOURCES = {
     "cas_registry": ("CAS Registry API", cas_registry),
@@ -22,11 +23,15 @@ OUTPUT_COLUMNS = ["cas", "SMILES", "CID", "InChIKey", "source"]
 
 def resolve(
     cas: pl.Series,
-    db_dir: Path,
+    db_dir: Path | str | None = None,
     apis: list[str] = (),
     refresh_failed_after_days: float | None = None,
 ) -> pl.DataFrame:
-    """Return one row per unique CAS with columns cas, SMILES, CID, InChIKey, source."""
+    """Return one row per unique CAS with columns cas, SMILES, CID, InChIKey, source.
+
+    db_dir defaults to CAS_SMILES_STORAGE, see src/db_dir.py.
+    """
+    db_dir = Path(db_dir) if db_dir else default_db_dir()
     unique_cas = cas.drop_nulls().unique(maintain_order=True)
     steps: list[tuple[str, Callable[[list[str]], pl.DataFrame]]] = [
         ("PubChem local", lambda c: pubchem_local.lookup(c, db_dir)),

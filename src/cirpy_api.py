@@ -11,7 +11,7 @@ from pathlib import Path
 import cirpy
 import polars as pl
 
-from chem_utils.cas_to_smiles.src.api_cache import ApiCache, cached_lookup
+from .api_cache import ApiCache, cached_lookup
 
 ENDPOINT = "https://cactus.nci.nih.gov/chemical/structure/<CAS>/smiles (via cirpy, resolver cas_number)"
 CACHE_NAME = "cirpy.jsonl"

@@ -21,7 +21,7 @@ import polars as pl
 import requests
 from tqdm import tqdm
 
-from chem_utils.cas_to_smiles.build_db.metadata import update_meta, utc_now
+from ..build_db.metadata import update_meta, utc_now
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
 RESULT_COLUMNS = ["cas", "SMILES", "CID", "InChIKey"]

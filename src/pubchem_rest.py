@@ -9,7 +9,7 @@ from pathlib import Path
 import polars as pl
 import requests
 
-from chem_utils.cas_to_smiles.src.api_cache import ApiCache, cached_lookup, request_with_retry
+from .api_cache import ApiCache, cached_lookup, request_with_retry
 
 URL = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{cas}/property/SMILES,InChIKey/JSON"
 CACHE_NAME = "pubchem_rest.jsonl"

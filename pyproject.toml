@@ -1,0 +1,29 @@
+[project]
+name = "chemical_identifier_lookup"
+version = "0.1.0"
+description = "Repo retrieving chemical identifiers from various sources"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "cirpy>=1.0.2",
+    "python-dotenv>=1.0",
+    "duckdb>=1.5.2",
+    "loguru>=0.7.3",
+    "polars>=1.39.3",
+    "pyarrow>=23.0.1",
+    "requests>=2.33.1",
+    "tqdm>=4.67.3",
+]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# The repo root is the package itself
+package-dir = {"chemical_identifier_lookup" = "."}
+packages = [
+    "chemical_identifier_lookup",
+    "chemical_identifier_lookup.src",
+    "chemical_identifier_lookup.build_db",
+]

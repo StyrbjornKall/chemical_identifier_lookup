@@ -5,10 +5,11 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from chem_utils.cas_to_smiles import resolver
-from chem_utils.cas_to_smiles.build_db.build_webchem_db import build, date_from_filename
-from chem_utils.cas_to_smiles.get_smiles import read_cas
-from chem_utils.cas_to_smiles.src.api_cache import ApiCache, cached_lookup
+from chemical_identifier_lookup import resolver
+from chemical_identifier_lookup.build_db.build_webchem_db import build, date_from_filename
+from chemical_identifier_lookup.get_smiles import read_cas
+from chemical_identifier_lookup.src.api_cache import ApiCache, cached_lookup
+from chemical_identifier_lookup.src.db_dir import default_db_dir
 
 
 def make_db(tmp_path: Path) -> Path:
@@ -31,6 +32,21 @@ def test_cascade_priority_and_unresolved(tmp_path):
     assert rows["50-00-0"]["InChIKey"] == "IK1"
     assert rows["0-00-0"]["SMILES"] is None and rows["0-00-0"]["source"] is None
     assert out.columns == ["cas", "SMILES", "CID", "InChIKey", "source"]
+
+
+def test_missing_webchem_table_is_skipped(tmp_path):
+    db = make_db(tmp_path)
+    (db / "webchem" / "webchem_cas_smiles.csv").unlink()
+    out = resolver.resolve(pl.Series(["50-00-0", "71-43-2"]), db)
+    assert out["source"].to_list() == ["PubChem local", None]
+    assert resolver.resolve(pl.Series(["71-43-2"]), db)["SMILES"].to_list() == [None]  # nothing found anywhere
+
+
+def test_db_dir_from_argument_or_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAS_SMILES_STORAGE", str(make_db(tmp_path)))
+    assert default_db_dir() == tmp_path
+    assert resolver.resolve(pl.Series(["50-00-0"]))["SMILES"].item() == "C=O"
+    assert resolver.resolve(pl.Series(["50-00-0"]), str(tmp_path))["SMILES"].item() == "C=O"
 
 
 def test_read_cas_splits_multi_cas_cells(tmp_path):
@@ -89,5 +105,5 @@ def test_webchem_filename_date_and_merge(tmp_path):
 
 def test_no_pandas_in_subrepo():
     root = Path(__file__).resolve().parents[1]
-    offenders = [str(p) for p in root.rglob("*.py") if "pandas" in p.read_text() and p.name != Path(__file__).name]
+    offenders = [str(p) for p in root.rglob("*.py") if ".venv" not in p.parts and "pandas" in p.read_text() and p.name != Path(__file__).name]
     assert not offenders

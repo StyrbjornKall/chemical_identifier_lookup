@@ -12,7 +12,7 @@ import polars as pl
 import requests
 from dotenv import find_dotenv, load_dotenv
 
-from chem_utils.cas_to_smiles.src.api_cache import ApiCache, cached_lookup, request_with_retry
+from .api_cache import ApiCache, cached_lookup, request_with_retry
 
 DETAIL_URL = "https://commonchemistry.cas.org/direct-api/detail"
 X_ORIGIN = "https://commonchemistry.cas.org/api-overview"

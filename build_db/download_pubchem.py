@@ -12,8 +12,8 @@ pubchem/pubchem_cas_smiles.parquet (cas, cid, smiles, inchikey, n_cids_for_cas) 
 pubchem_cas_smiles.meta.json recording exact URLs, FTP timestamps, md5s and retrieval dates.
 A CAS that maps to several CIDs resolves to the lowest CID (n_cids_for_cas keeps the ambiguity).
 
-Usage (from the repo root):
-    uv run python -m chem_utils.cas_to_smiles.build_db.download_pubchem [--keep-raw]
+Usage:
+    uv run python -m chemical_identifier_lookup.build_db.download_pubchem [--keep-raw]
 """
 
 import argparse
@@ -24,12 +24,12 @@ import duckdb
 import requests
 from loguru import logger
 
-from chem_utils.cas_to_smiles.build_db.metadata import git_commit, read_meta, update_meta, utc_now
+from ..src.db_dir import default_db_dir
+from .metadata import git_commit, read_meta, update_meta, utc_now
 
 BASE_URL = "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/"
 FILES = ["CID-Synonym-filtered.gz", "CID-SMILES.gz", "CID-InChI-Key.gz"]
 CAS_REGEX = r"^[0-9]{2,7}-[0-9]{2}-[0-9]$"
-DB_DIR = Path(__file__).resolve().parents[1] / "databases_and_cache" / "pubchem"
 OUT_NAME = "pubchem_cas_smiles.parquet"
 CHUNK = 1 << 24
 
@@ -122,7 +122,7 @@ def build(raw_dir: Path, out: Path) -> dict:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--db-dir", type=Path, default=DB_DIR)
+    p.add_argument("--db-dir", type=Path, default=default_db_dir() / "pubchem", help="the pubchem folder (default: %(default)s)")
     p.add_argument("--keep-raw", action="store_true", help="keep the downloaded .gz files after building")
     p.add_argument("--skip-download", action="store_true", help="rebuild from existing raw files")
     args = p.parse_args()

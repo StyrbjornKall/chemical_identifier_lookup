@@ -6,8 +6,8 @@ View  all_sources            union of the tables with a `priority` column (1 = b
 View  cas_to_smiles_best     one row per CAS from the highest-priority source with a SMILES
 Table sources_metadata       the .meta.json sidecar of every database/cache
 
-Usage (from the repo root):
-    uv run python -m chem_utils.cas_to_smiles.build_db.build_duckdb [--out FILE]
+Usage:
+    uv run python -m chemical_identifier_lookup.build_db.build_duckdb [--out FILE]
 """
 
 import argparse
@@ -17,10 +17,10 @@ from pathlib import Path
 import duckdb
 from loguru import logger
 
-from chem_utils.cas_to_smiles.build_db.metadata import read_meta
+from ..src.db_dir import default_db_dir
+from .metadata import read_meta
 
-DB_DIR = Path(__file__).resolve().parents[1] / "databases_and_cache"
-# (table, priority, path relative to DB_DIR)
+# (table, priority, path relative to the database dir)
 SOURCES = [
     ("pubchem", 1, "pubchem/pubchem_cas_smiles.parquet"),
     ("webchem", 2, "webchem/webchem_cas_smiles.csv"),
@@ -75,7 +75,7 @@ def build(db_dir: Path, out: Path | None = None) -> Path:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--db-dir", type=Path, default=DB_DIR)
+    p.add_argument("--db-dir", type=Path, default=default_db_dir())
     p.add_argument("--out", type=Path, help="default: <db-dir>/cas_to_smiles.duckdb")
     args = p.parse_args()
     build(args.db_dir, args.out)

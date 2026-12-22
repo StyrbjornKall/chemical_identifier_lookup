@@ -2,16 +2,17 @@
 
 Sources, in order of priority (a CAS is taken from the first source that knows it):
   1. PubChem   local copy of the PubChem FTP tables   (build_db/download_pubchem.py)
-  2. Webchem   local precomputed webchem table        (build_db/build_webchem_db.py)
+  2. Webchem   local precomputed webchem table        (build_db/build_webchem_db.py), optional
   3. CAS Registry (CAS Common Chemistry) API          --api cas_registry
   4. cirpy (NCI Cactus) and PubChem REST APIs          --api cirpy pubchem_rest
 All APIs have persistent caches in <db-dir>/api_cache/ so a CAS is only ever queried once.
 
-Usage (from the repo root):
-    uv run python -m chem_utils.cas_to_smiles.get_smiles --file cas.csv --out out.csv --api cas_registry cirpy
+Usage:
+    uv run python -m chemical_identifier_lookup.get_smiles --file cas.csv --out out.csv --api cas_registry cirpy
 """
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -19,18 +20,17 @@ import duckdb
 import polars as pl
 from loguru import logger
 
-from chem_utils.cas_to_smiles.build_db.build_duckdb import build as build_duckdb
-from chem_utils.cas_to_smiles.resolver import API_SOURCES, resolve
-from utils.setup_logger import setup_logger
-
-DEFAULT_DB_DIR = Path(__file__).resolve().parent / "databases_and_cache"
+from .build_db.build_duckdb import build as build_duckdb
+from .resolver import API_SOURCES, resolve
+from .src.db_dir import default_db_dir
 
 
 def parse_args():
+    db_dir = default_db_dir()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-f", "--file", required=True, help="Input file with CAS numbers (.csv, .csv.zip or .txt), one CAS (or ';'-separated CAS list) per row")
     parser.add_argument("-o", "--out", default="tmp_out.csv", help="Output csv (cas, SMILES, CID, InChIKey, source)")
-    parser.add_argument("--db-dir", type=Path, default=DEFAULT_DB_DIR, help="Directory with the local databases and caches (default: %(default)s)")
+    parser.add_argument("--db-dir", type=Path, default=db_dir, help="Directory with the local databases and caches (default: %(default)s)")
     parser.add_argument("--api", nargs="*", default=[], choices=list(API_SOURCES), help="Web APIs to query for CAS numbers the local sources miss, in this order of priority")
     parser.add_argument("--refresh-failed-after-days", type=float, help="Re-query cached API misses older than this many days")
     parser.add_argument("--database_out", help="Also write the result to this duckdb file as table 'cas_to_smiles'")
@@ -71,7 +71,8 @@ def read_cas(path: str, debug: bool = False) -> pl.Series:
 
 def main():
     args = parse_args()
-    setup_logger(level="DEBUG" if args.debug else "INFO")
+    logger.remove()
+    logger.add(sys.stderr, level="DEBUG" if args.debug else "INFO")
     start = time.time()
 
     cas = read_cas(args.file, args.debug)

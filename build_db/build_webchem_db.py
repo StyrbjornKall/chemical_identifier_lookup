@@ -10,8 +10,8 @@ CAS numbers without a SMILES are dropped (the lookup never uses negative results
 not queried live). A CAS in several files must have the same SMILES in all of them; the most
 recent retrieval date is kept.
 
-Usage (from the repo root):
-    uv run python -m chem_utils.cas_to_smiles.build_db.build_webchem_db
+Usage:
+    uv run python -m chemical_identifier_lookup.build_db.build_webchem_db
 """
 
 import argparse
@@ -22,12 +22,8 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
-from chem_utils.cas_to_smiles.build_db.metadata import git_commit, update_meta, utc_now
-
-DB_DIR = Path(__file__).resolve().parents[1] / "databases_and_cache"
-RAW_DIR = DB_DIR / "webchem" / "raw"
-OUT = DB_DIR / "webchem" / "webchem_cas_smiles.csv"
-
+from ..src.db_dir import default_db_dir
+from .metadata import git_commit, update_meta, utc_now
 
 def date_from_filename(path: Path) -> str:
     match = re.search(r"(?<!\d)(\d{8})(?!\d)", path.name)
@@ -71,8 +67,9 @@ def build(raw_files: list[Path]) -> pl.DataFrame:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--raw-dir", type=Path, default=RAW_DIR)
-    p.add_argument("--out", type=Path, default=OUT)
+    webchem_dir = default_db_dir() / "webchem"
+    p.add_argument("--raw-dir", type=Path, default=webchem_dir / "raw")
+    p.add_argument("--out", type=Path, default=webchem_dir / "webchem_cas_smiles.csv")
     args = p.parse_args()
 
     raw_files = sorted(args.raw_dir.glob("*.txt"))
