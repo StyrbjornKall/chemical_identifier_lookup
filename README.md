@@ -10,7 +10,14 @@ uv add "git+https://github.com/StyrbjornKall/chemical_identifier_lookup.git"
 import polars as pl
 from chemical_identifier_lookup.resolver import resolve
 
-df = resolve(pl.Series(["50-00-0"]), "/path/to/databases_and_cache")
+df = resolve(pl.Series(["50-00-0", "64-17-5"]))
+# columns: cas, SMILES, CID, InChIKey, source
+
+# also use web APIs for CAS numbers not found locally
+df = resolve(pl.Series(["50-00-0"]), apis=["cirpy", "pubchem_rest"])
+
+# new feature; output also has a `query` column
+df = resolve(pl.Series(["2244"]), identifier="cid")
 ```
 
 The databases are not part of the package. Point to them with the `db_dir` argument (`--db-dir` on the command line) or `CAS_SMILES_STORAGE` (environment or `.env`), in that order of priority. Without either, only a source checkout finds `databases_and_cache/`. The PubChem table is required; the webchem table is optional and skipped with a warning when missing.
