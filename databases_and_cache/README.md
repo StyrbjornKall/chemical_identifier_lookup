@@ -10,6 +10,7 @@ Each database/cache has a `*.meta.json` sidecar with its provenance.
 | `pubchem/pubchem_cas_smiles.parquet` | PubChem `cas, cid, smiles, inchikey, n_cids_for_cas` (~4.3M CAS) | `build_db/download_pubchem.py` |
 | `pubchem/pubchem_compounds.parquet` | every PubChem compound: `cid, smiles, inchikey`, sorted by CID (for CID and InChIKey lookups) | `build_db/download_pubchem.py --tables compounds` |
 | `pubchem/pubchem_inchikey.parquet` | `inchikey, cid`, sorted by InChIKey | `build_db/download_pubchem.py --tables compounds` |
+| `pubchem/pubchem_names.parquet` | `cid, name, iupac_name`, sorted by CID (for the name columns) | `build_db/download_pubchem.py --tables names` |
 | `webchem/raw/*.txt` | raw R/webchem output (C&L 2024-05-27, REACH 2024-05-22) | – (original data) |
 | `webchem/webchem_cas_smiles.csv` | `CAS, SMILES, data_source, date_of_retrieval` (59,331 CAS, webchem results only) | `build_db/build_webchem_db.py` |
 | `api_cache/cas_registry.jsonl`, `cirpy.jsonl`, `pubchem_rest.jsonl` | one line per queried CAS: `cas, status_code, last_query_attempt, smiles, cid, inchikey, response` (raw API payload). Found and not-found results are cached, transient errors are not | `get_smiles.py --api ...` |

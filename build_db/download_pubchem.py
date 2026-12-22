@@ -6,6 +6,8 @@ From https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/ we use
     CID-Synonym-filtered.gz   CID <tab> synonym (names inconsistent with the structure removed)
     CID-SMILES.gz             CID <tab> isomeric SMILES
     CID-InChI-Key.gz          CID <tab> InChI <tab> InChIKey
+    CID-Title.gz              CID <tab> common name (the title of the PubChem compound page)
+    CID-IUPAC.gz              CID <tab> IUPAC name
 
 Every file is downloaded (resumable) and verified against its published .md5. The result is
 pubchem/pubchem_cas_smiles.parquet (cas, cid, smiles, inchikey, n_cids_for_cas) next to a
@@ -17,8 +19,11 @@ It needs only CID-SMILES and CID-InChI-Key and writes pubchem/pubchem_compounds.
 smiles, inchikey; sorted by cid), pubchem/pubchem_inchikey.parquet (inchikey, cid; sorted by
 inchikey) and pubchem_compounds.meta.json.
 
+--tables names (for the name and iupac_name output columns) writes pubchem/pubchem_names.parquet
+(cid, name, iupac_name; sorted by cid) and pubchem_names.meta.json from CID-Title and CID-IUPAC.
+
 Usage:
-    uv run python -m chemical_identifier_lookup.build_db.download_pubchem [--tables cas compounds] [--keep-raw]
+    uv run python -m chemical_identifier_lookup.build_db.download_pubchem [--tables cas compounds names] [--keep-raw]
 """
 
 import argparse
@@ -33,12 +38,13 @@ from ..src.db_dir import default_db_dir
 from .metadata import git_commit, read_meta, update_meta, utc_now
 
 BASE_URL = "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/"
-FILES = ["CID-Synonym-filtered.gz", "CID-SMILES.gz", "CID-InChI-Key.gz"]
+FILES = ["CID-Synonym-filtered.gz", "CID-SMILES.gz", "CID-InChI-Key.gz", "CID-Title.gz", "CID-IUPAC.gz"]
 CAS_REGEX = r"^[0-9]{2,7}-[0-9]{2}-[0-9]$"
 OUT_NAME = "pubchem_cas_smiles.parquet"
 COMPOUNDS_NAME = "pubchem_compounds.parquet"
 INCHIKEY_NAME = "pubchem_inchikey.parquet"
-TABLE_FILES = {"cas": FILES, "compounds": FILES[1:]}
+NAMES_NAME = "pubchem_names.parquet"
+TABLE_FILES = {"cas": FILES[:3], "compounds": FILES[1:3], "names": FILES[3:]}
 TSV = "delim='\\t', header=false, quote='', escape='', compression='gzip'"
 CHUNK = 1 << 24
 
@@ -160,17 +166,42 @@ def build_compounds(raw_dir: Path, out: Path, inchikey_out: Path) -> dict:
     }
 
 
+def build_names(raw_dir: Path, out: Path) -> dict:
+    """Common and IUPAC name of every compound that has either, sorted by CID."""
+    con = duckdb.connect()
+    con.execute(f"SET temp_directory='{out.parent}/duckdb_tmp'")
+    read = lambda n, column: (
+        f"read_csv('{raw_dir / n}', {TSV}, columns={{'cid': 'BIGINT', '{column}': 'VARCHAR'}})"
+    )
+    tmp = out.with_suffix(".tmp")
+    con.execute(f"""
+        COPY (
+            SELECT cid, t.name, i.iupac_name
+            FROM {read(FILES[3], "name")} t FULL JOIN {read(FILES[4], "iupac_name")} i USING (cid)
+            ORDER BY cid
+        ) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)""")
+    stats = con.execute(f"SELECT count(*), count(name), count(iupac_name) FROM read_parquet('{tmp}')").fetchone()
+    con.close()
+    tmp.replace(out)
+    return {
+        "n_compounds": stats[0],
+        "n_compounds_with_name": stats[1],
+        "n_compounds_with_iupac_name": stats[2],
+        "duckdb_version": duckdb.__version__,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--db-dir", type=Path, default=default_db_dir() / "pubchem", help="the pubchem folder (default: %(default)s)")
-    p.add_argument("--tables", nargs="+", choices=list(TABLE_FILES), default=["cas"], help="cas: for CAS lookups; compounds: for CID and InChIKey lookups (default: cas)")
+    p.add_argument("--tables", nargs="+", choices=list(TABLE_FILES), default=["cas"], help="cas: for CAS lookups; compounds: for CID and InChIKey lookups; names: for the name columns (default: cas)")
     p.add_argument("--keep-raw", action="store_true", help="keep the downloaded .gz files after building")
     p.add_argument("--skip-download", action="store_true", help="rebuild from existing raw files")
     args = p.parse_args()
 
     raw_dir = args.db_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    outputs = {"cas": args.db_dir / OUT_NAME, "compounds": args.db_dir / COMPOUNDS_NAME}
+    outputs = {"cas": args.db_dir / OUT_NAME, "compounds": args.db_dir / COMPOUNDS_NAME, "names": args.db_dir / NAMES_NAME}
     tables = list(dict.fromkeys(args.tables))
     needed = [f for f in FILES if any(f in TABLE_FILES[t] for t in tables)]
 
@@ -191,6 +222,9 @@ def main():
                 "cas_regex": CAS_REGEX,
                 "cid_tie_break": "lowest CID",
             }
+        elif table == "names":
+            stats = build_names(raw_dir, out)
+            extra = {"description": "PubChem CID -> common name (CID-Title) and IUPAC name (CID-IUPAC)"}
         else:
             stats = build_compounds(raw_dir, out, args.db_dir / INCHIKEY_NAME)
             extra = {"description": f"All PubChem compounds: CID -> SMILES/InChIKey, plus {INCHIKEY_NAME}"}

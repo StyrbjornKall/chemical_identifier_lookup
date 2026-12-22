@@ -39,11 +39,21 @@ uv run python -m chemical_identifier_lookup.get_smiles --identifier cid --file c
 uv run python -m chemical_identifier_lookup.build_db.download_pubchem --tables compounds
 ```
 
-The output is `query, cas, SMILES, CID, InChIKey, source`, where `query` is your input. `cas` is filled when the CAS table knows one for that CID; with several, the numerically lowest is given. An InChIKey shared by several CIDs resolves to the lowest. Malformed or unknown values give an empty row and never stop a run.
+The output is `query, cas, SMILES, CID, InChIKey, name, iupac_name, source`, where `query` is your input. `cas` is filled when the CAS table knows one for that CID; with several, the numerically lowest is given. An InChIKey shared by several CIDs resolves to the lowest. Malformed or unknown values give an empty row and never stop a run.
+
+## Names
+
+`name` (the title of the PubChem compound page) and `iupac_name` are looked up by CID in a local table, whatever the identifier or source. Rows without a CID (e.g. webchem hits) have no names. Build the table once:
+
+```bash
+uv run python -m chemical_identifier_lookup.build_db.download_pubchem --tables names
+```
+
+It is optional: without it both columns are empty and a warning is logged.
 
 ## Command line
 
-`get_smiles.py` resolves a file of CAS numbers to SMILES, PubChem CID and InChIKey. Each CAS is taken from the first source that knows it:
+`get_smiles.py` resolves a file of CAS numbers to SMILES, PubChem CID, InChIKey and names. Each CAS is taken from the first source that knows it:
 
 | # | Source | Kind | Flag |
 |---|---|---|---|
@@ -58,7 +68,7 @@ The output is `query, cas, SMILES, CID, InChIKey, source`, where `query` is your
 uv run python -m chemical_identifier_lookup.get_smiles --file cas.csv --out out.csv --api cas_registry cirpy
 ```
 
-Output columns: `cas, SMILES, CID, InChIKey, source` (one row per unique CAS; `source` is empty when nothing was found). Use `--db-dir` to point at the databases, `--refresh-failed-after-days N` to re-query cached API misses older than N days, and `--database_out FILE` to also write a duckdb table `cas_to_smiles`. API queries write to the caches in the database folder, so it must be writable.
+Output columns: `cas, SMILES, CID, InChIKey, name, iupac_name, source` (one row per unique CAS; `source` is empty when nothing was found). Use `--db-dir` to point at the databases, `--refresh-failed-after-days N` to re-query cached API misses older than N days, and `--database_out FILE` to also write a duckdb table `cas_to_smiles`. API queries write to the caches in the database folder, so it must be writable.
 
 The repo can also be cloned into a subfolder of another project; internal imports are relative.
 
