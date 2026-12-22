@@ -32,7 +32,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-f", "--file", required=True, help="Input file (.csv, .csv.zip or .txt) without header, one identifier (or ';'-separated list) per row")
     parser.add_argument("--identifier", default="cas", choices=IDENTIFIERS, help="What the input file holds (default: %(default)s)")
-    parser.add_argument("-o", "--out", default="tmp_out.csv", help="Output csv (cas, SMILES, CID, InChIKey, source; preceded by query for cid and inchikey)")
+    parser.add_argument("-o", "--out", default="tmp_out.csv", help="Output csv (cas, SMILES, CID, InChIKey, name, iupac_name, source; preceded by query for cid and inchikey)")
     parser.add_argument("--db-dir", type=Path, default=db_dir, help="Directory with the local databases and caches (default: %(default)s)")
     parser.add_argument("--api", nargs="*", default=[], choices=list(API_SOURCES), help="Web APIs to query for CAS numbers the local sources miss, in this order of priority")
     parser.add_argument("--refresh-failed-after-days", type=float, help="Re-query cached API misses older than this many days")

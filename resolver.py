@@ -4,6 +4,8 @@ Order: PubChem (local) -> webchem (local) -> CAS Registry API -> cirpy API -> Pu
 The API sources are opt-in and only ever see the CAS numbers the earlier sources missed.
 
 PubChem CIDs and InChIKeys are looked up in the local PubChem tables only.
+
+The common and IUPAC names are added last, by CID, from the local PubChem names table.
 """
 
 from collections.abc import Callable
@@ -20,8 +22,9 @@ API_SOURCES = {
     "cirpy": ("cirpy API", cirpy_api),
     "pubchem_rest": ("PubChem REST API", pubchem_rest),
 }
-OUTPUT_COLUMNS = ["cas", "SMILES", "CID", "InChIKey", "source"]
-OUTPUT_SCHEMA = {c: pl.Int64 if c == "CID" else pl.Utf8 for c in OUTPUT_COLUMNS}
+SOURCE_COLUMNS = ["cas", "SMILES", "CID", "InChIKey", "source"]
+SOURCE_SCHEMA = {c: pl.Int64 if c == "CID" else pl.Utf8 for c in SOURCE_COLUMNS}
+OUTPUT_COLUMNS = ["cas", "SMILES", "CID", "InChIKey", "name", "iupac_name", "source"]
 IDENTIFIERS = ("cas", "cid", "inchikey")
 
 
@@ -33,11 +36,12 @@ def resolve(
     *,
     identifier: str = "cas",
 ) -> pl.DataFrame:
-    """Return one row per unique input with columns cas, SMILES, CID, InChIKey, source.
+    """Return one row per unique input with columns cas, SMILES, CID, InChIKey, name, iupac_name, source.
 
     identifier says what `identifiers` holds: "cas", "cid" (PubChem) or "inchikey". For "cid"
     and "inchikey" a first column `query` holds the input as given, only the local PubChem
     tables are used, and malformed values give an empty row. Nulls are dropped.
+    name (the PubChem compound title) and iupac_name are empty for rows without a CID.
     db_dir defaults to CAS_SMILES_STORAGE, see src/db_dir.py.
     """
     if identifier not in IDENTIFIERS:
@@ -47,8 +51,16 @@ def resolve(
     db_dir = Path(db_dir) if db_dir else default_db_dir()
     unique = identifiers.drop_nulls().unique(maintain_order=True)
     if identifier == "cas":
-        return _resolve_cas(unique, db_dir, apis, refresh_failed_after_days)
-    return _resolve_pubchem(unique, db_dir, identifier)
+        out = _resolve_cas(unique, db_dir, apis, refresh_failed_after_days)
+    else:
+        out = _resolve_pubchem(unique, db_dir, identifier)
+    return _add_names(out, db_dir)
+
+
+def _add_names(out: pl.DataFrame, db_dir: Path) -> pl.DataFrame:
+    names = pubchem_local.names_for_cids(out["CID"].drop_nulls().unique(), db_dir)
+    query = ["query"] if "query" in out.columns else []
+    return out.join(names, on="CID", how="left", maintain_order="left").select(*query, *OUTPUT_COLUMNS)
 
 
 def _normalise_cid(query: pl.Series) -> pl.Series:
@@ -95,7 +107,7 @@ def _resolve_pubchem(query: pl.Series, db_dir: Path, identifier: str) -> pl.Data
     hits = hits.with_columns(pl.lit("PubChem local").alias("source"), pl.col(column).alias("key"))
     out = pl.DataFrame([query.alias("query"), key.alias("key")]).join(hits, on="key", how="left", maintain_order="left")
     logger.info(f"PubChem local: resolved {out['SMILES'].count()}/{out.height} unique {column} values")
-    return out.select("query", *OUTPUT_COLUMNS)
+    return out.select("query", *SOURCE_COLUMNS)
 
 
 def _resolve_cas(
@@ -127,7 +139,7 @@ def _resolve_cas(
         remaining = [c for c in remaining if c not in hit_cas]
         logger.info(f"{label}: resolved {hits.height}, {len(remaining)} CAS still without SMILES")
 
-    resolved = pl.concat(found) if found else pl.DataFrame(schema=OUTPUT_SCHEMA)
+    resolved = pl.concat(found) if found else pl.DataFrame(schema=SOURCE_SCHEMA)
     out = unique_cas.to_frame("cas").join(resolved, on="cas", how="left")
     logger.warning(f"{out['SMILES'].null_count()}/{out.height} unique CAS numbers have no SMILES after all sources")
-    return out.select(OUTPUT_COLUMNS)
+    return out.select(SOURCE_COLUMNS)

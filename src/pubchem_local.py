@@ -3,6 +3,7 @@
 pubchem_cas_smiles.parquet   one row per CAS                    (--tables cas)
 pubchem_compounds.parquet    every compound, sorted by CID      (--tables compounds)
 pubchem_inchikey.parquet     inchikey -> cid, sorted by key     (--tables compounds)
+pubchem_names.parquet        cid -> common and IUPAC name       (--tables names)
 """
 
 from pathlib import Path
@@ -15,6 +16,7 @@ from .api_cache import RESULT_COLUMNS
 PARQUET = Path("pubchem") / "pubchem_cas_smiles.parquet"
 COMPOUNDS = Path("pubchem") / "pubchem_compounds.parquet"
 INCHIKEYS = Path("pubchem") / "pubchem_inchikey.parquet"
+NAMES = Path("pubchem") / "pubchem_names.parquet"
 
 
 def _require(db_dir: Path, rel: Path, tables: str) -> Path:
@@ -83,4 +85,18 @@ def cas_for_cids(cids, db_dir: Path) -> pl.DataFrame:
         .collect()
         .sort(pl.col("cas").str.replace_all("-", "").cast(pl.Int64, strict=False))
         .unique(subset="CID", keep="first")
+    )
+
+
+def names_for_cids(cids, db_dir: Path) -> pl.DataFrame:
+    """CID, name, iupac_name for the CIDs the names table knows. The table is optional."""
+    path = db_dir / NAMES
+    if not path.exists():
+        logger.warning(f"{path} not found, leaving the name columns empty (build it with download_pubchem --tables names)")
+        return pl.DataFrame(schema={"CID": pl.Int64, "name": pl.Utf8, "iupac_name": pl.Utf8})
+    return (
+        pl.scan_parquet(path)
+        .filter(pl.col("cid").is_in(pl.Series(cids, dtype=pl.Int64).implode()))
+        .select(pl.col("cid").alias("CID"), "name", "iupac_name")
+        .collect()
     )

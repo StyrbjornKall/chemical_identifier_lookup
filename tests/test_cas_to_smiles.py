@@ -33,7 +33,8 @@ def test_cascade_priority_and_unresolved(tmp_path):
     assert rows["71-43-2"]["source"] == "Webchem local" and rows["71-43-2"]["CID"] is None
     assert rows["50-00-0"]["InChIKey"] == "IK1"
     assert rows["0-00-0"]["SMILES"] is None and rows["0-00-0"]["source"] is None
-    assert out.columns == ["cas", "SMILES", "CID", "InChIKey", "source"]
+    assert out.columns == ["cas", "SMILES", "CID", "InChIKey", "name", "iupac_name", "source"]
+    assert out["name"].null_count() == out.height  # no names table
 
 
 def test_missing_webchem_table_is_skipped(tmp_path):
@@ -133,7 +134,7 @@ def test_cid_lookup_keeps_bad_and_unknown_rows(tmp_path, monkeypatch):
     db = make_compounds(tmp_path, monkeypatch)
     queries = ["2244", " 702 ", "abc", "-1", "0", "1.5", "9" * 30, "", "999", None, "702"]
     out = resolver.resolve(pl.Series(queries), db, identifier="cid")
-    assert out.columns == ["query", "cas", "SMILES", "CID", "InChIKey", "source"]
+    assert out.columns == ["query", "cas", "SMILES", "CID", "InChIKey", "name", "iupac_name", "source"]
     assert out["query"].to_list() == [q for q in queries if q is not None]
     assert out["SMILES"].to_list() == ["CC(=O)O", "CCO"] + [None] * 7 + ["CCO"]
     assert out["cas"].to_list()[:2] == [None, "64-17-5"]
@@ -177,3 +178,21 @@ def test_identifier_setup_errors(tmp_path):
     for identifier in ("cid", "inchikey"):
         with pytest.raises(FileNotFoundError, match="--tables compounds"):
             resolver.resolve(pl.Series(["1"]), db, identifier=identifier)
+
+
+def test_names_are_added_by_cid(tmp_path, monkeypatch):
+    db = make_compounds(tmp_path, monkeypatch)
+    raw = tmp_path / "raw"
+    with gzip.open(raw / "CID-Title.gz", "wt") as f:
+        f.write('702\tEthanol\n712\tFormaldehyde\n2244\tSay "aspirin"\n')
+    with gzip.open(raw / "CID-IUPAC.gz", "wt") as f:
+        f.write("702\tethanol\n5\tazane\n")
+    stats = download_pubchem.build_names(raw, db / "pubchem" / "pubchem_names.parquet")
+    assert stats["n_compounds"] == 4 and stats["n_compounds_with_name"] == 3
+
+    out = resolver.resolve(pl.Series(["2244", "abc", "702", "5"]), db, identifier="cid")
+    assert out["query"].to_list() == ["2244", "abc", "702", "5"]
+    assert out["name"].to_list() == ['Say "aspirin"', None, "Ethanol", None]
+    assert out["iupac_name"].to_list() == [None, None, "ethanol", "azane"]
+    cas = resolver.resolve(pl.Series(["50-00-0", "71-43-2"]), db)  # webchem hit has no CID
+    assert cas["name"].to_list() == ["Formaldehyde", None]
